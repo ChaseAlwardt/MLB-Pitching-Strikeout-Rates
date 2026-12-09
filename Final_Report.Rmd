@@ -1,0 +1,207 @@
+---
+title: "What Explains MLB Pitcher Strikeout Rates?"
+author: "Chase Alwardt"
+date: "December 2026"
+output:
+  html_notebook:
+    toc: true
+    toc_depth: 3
+    number_sections: false
+    code_folding: none
+  pdf_document:
+    toc: true
+    toc_depth: 3
+    latex_engine: xelatex
+subtitle: MATH 345 Applied Statistical Methods | Final Report
+editor_options:
+  chunk_output_type: inline
+---
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo=FALSE, message=FALSE, warning=FALSE, error=FALSE, fig.align="center", dpi=150, fig.width=9, fig.height=4.5)
+# Final MLB strikeout analysis; run from the folder containing the CSV.
+raw <- read.csv("2023-mlb-statcast-pitchers.csv", check.names=TRUE)
+stopifnot(nrow(raw)==100, all(raw$year==2023), !anyDuplicated(raw$player_id), all(raw$pitch_count>0), all(raw$pa>0))
+d <- with(raw, data.frame(K=k_percent, velocity=fastball_avg_speed, spin=fastball_avg_spin/100, breaking=n_breaking_formatted/10, workload=p_out/150, hand=as.integer(pitch_hand=="L"), age=player_age, vertical=fastball_avg_break_z, offspeed=10*pitch_count_offspeed/pitch_count, whiff=whiff_percent, chase=oz_swing_percent, first=f_strike_percent))
+stopifnot(all(complete.cases(d)), all(d$K>=0 & d$K<=100), all(raw$pitch_hand %in% c("L","R")))
+m1 <- lm(K~velocity, data=d)
+m2 <- lm(K~velocity+spin+breaking+workload+hand, data=d)
+m3 <- lm(K~velocity+spin+breaking+workload+hand+age+vertical+offspeed, data=d)
+m4 <- lm(K~velocity+spin+breaking+workload+hand+age+vertical+offspeed+whiff+chase+first, data=d)
+models <- list(m1,m2,m3,m4)
+metrics <- t(sapply(models, function(m) c(R2=summary(m)$r.squared, Adjusted=summary(m)$adj.r.squared, RMSE=sqrt(mean((resid(m)/(1-hatvalues(m)))^2)))))
+block_p <- c(NA, sapply(2:4, function(i) anova(models[[i-1]], models[[i]])[2, "Pr(>F)"]))
+X <- model.matrix(m4)[,-1]
+vif <- diag(solve(cor(X)))
+aux <- lm(I(resid(m4)^2) ~ ., data=as.data.frame(X))
+bp <- pchisq(nrow(d)*summary(aux)$r.squared,ncol(X),lower.tail=FALSE)
+normality <- shapiro.test(resid(m4))
+flags <- which(cooks.distance(m4)>4/nrow(d))
+sensitivity <- lm(formula(m4), data=d[-flags,])
+weighted <- lm(formula(m3),data=d,weights=raw$pa)
+interaction <- update(m3,.~.+velocity:hand)
+```
+
+## Introduction
+
+A pitcher who throws harder gives a hitter less time to react, but velocity is only part of the strikeout process. Pitch movement, pitch selection, experience and the ability to induce missed swings may also distinguish pitchers. Strikeout percentage (K%) is the percentage of plate appearances ending in a strikeout (Major League Baseball [MLB], n.d.). Statcast measures physical pitch characteristics alongside results of pitches (MLB, n.d.).
+
+This study asks two related questions: how much of the variation in 2023 pitcher strikeout rates is associated with pitch characteristics, and how much additional variation can be explained by swing outcomes? Draft II looked at five predictors. The final analysis adds age, signed vertical fastball break, offspeed share, whiff rate, chase rate and first-pitch strike rate. These are separated into two blocks so that strong same-season outcome associations do not masquerade as independent evidence about pitch mechanics. The hypothesis is that the added characteristics improve fit, and that swing outcomes add further explanatory information. All comparisons are observational, not causal or forecasts of a future season.
+
+## Methods
+
+### Data source and preparation
+
+The data are the supplied 2023 CSV from the third-party MLB Statcast Pitchers dataset (Mallari, n.d.). The file has 100 distinct pitcher-season records and 250 imported columns including a blank trailing field. Selection procedures are undocumented, so the data cannot be considered a random sample of MLB pitchers. There are 76 right-handed and 24 left-handed pitchers. All selected and derived fields are complete; no records were dropped. Offspeed share is calculated from counts rather than the formatted field, which has three missing entries. The denominator is total recorded pitches. Innings are computed from outs rather than baseball decimal notation. Signed vertical break is interpreted in the direction of increasing recorded values, not as induced vertical break; the CSV does not document the precise convention.
+
+**Table 1. Study variables and model units.**
+
+| Variable | CSV field / derivation | Meaning or unit |
+|---|---|---|
+| K | k_percent | Strikeouts per 100 plate appearances |
+| velocity | fastball_avg_speed | mph |
+| spin | fastball_avg_spin / 100 | 100 RPM |
+| breaking | n_breaking_formatted / 10 | 10 percentage points of breaking pitches |
+| workload | p_out / 150 | 50 innings (outs / 3) |
+| hand | pitch_hand | 1 left, 0 right |
+| age | player_age | years |
+| vertical | fastball_avg_break_z | one unit of recorded signed vertical break |
+| offspeed | 10 × pitch_count_offspeed / pitch_count | 10 percentage points of offspeed pitches |
+| whiff | whiff_percent | misses per 100 swings |
+| chase | oz_swing_percent | swings per 100 out-of-zone pitches |
+| first | f_strike_percent | first-pitch strike percentage |
+
+### Exploratory data analysis methods
+
+Exploratory analysis uses means, sample standard deviations, ranges, histograms, scatterplots and Pearson correlations. Hand is a binary indicator and is omitted from the continuous correlation heatmap. 
+
+### Statistical analysis methods
+
+Models are fitted by ordinary least squares (OLS), minimizing the sum of squared residuals. For pitcher i, the model is $K_i = \beta_0 + \beta_1 x_{i1} + \cdots + \beta_p x_{ip} + \epsilon_i$. Coefficients represent expected differences in K% in percentage points, holding other predictors fixed. The four nested models use identical rows: velocity only; original five predictors; eight characteristic predictors; and eleven predictors including swing outcomes.
+
+Adjusted R² penalizes additional terms. Nested partial F tests compare each added block against its predecessor (null: all added slopes equal zero; α = 0.05). Leave-one-out cross-validation (LOOCV) refits on 99 pitchers and predicts the omitted pitcher, repeated 100 times; RMSE is the square root of mean squared prediction errors. For OLS the exact shortcut uses residual $e_i$ divided by $(1-h_i)$, where $h_i$ is leverage. This assesses within-file predictive performance, not future-season accuracy. Conventional 95% t intervals, residual plots, Shapiro–Wilk, Breusch–Pagan LM, variance inflation factors (VIF), and Cook's distance screen model assumptions and influence. A velocity-by-hand interaction and plate-appearance-weighted characteristic model are supplementary exploratory checks. No selection by p-value or automatic deletion is used.
+
+## Results
+
+### Exploratory data analysis
+
+Table 2 reports the model-scale descriptive summaries. Mean K% is 22.86%, and mean velocity is 92.93 mph. These are unweighted pitcher averages, not pooled rates.
+
+**Table 2. Descriptive statistics (n = 100; model units from Table 1).**
+
+```{r}
+desc <- t(sapply(d[,names(d)!="hand"], function(x) c(Mean=mean(x), SD=sd(x), Min=min(x), Max=max(x))))
+knitr::kable(desc, digits=2)
+```
+
+```{r distribution, fig.cap="Figure 1. Distributions of strikeout rate and fastball velocity."}
+par(mfrow=c(1,2), mar=c(4,4,2,1))
+hist(d$K, col="#087F83", border="white", xlab="Strikeout rate (%)", main="Strikeout rate")
+hist(d$velocity, col="#35629A", border="white", xlab="Velocity (mph)", main="Fastball velocity")
+```
+
+Figure 1 shows variation in both measures, with a relatively high-K% tail. Figure 2 demonstrates that velocity has a moderate positive association (r = 0.463), whereas whiff rate has a much stronger association (r = 0.843). Neither relationship alone establishes causation.
+
+```{r scatter, fig.cap="Figure 2. Unadjusted pitcher-level relationships; each dot is one pitcher."}
+par(mfrow=c(1,2), mar=c(4,4,2,1))
+plot(K~velocity,d,pch=19,col="#087F83",xlab="Fastball velocity (mph)",ylab="K%",main="Velocity")
+abline(m1,col="#D59D42",lwd=2)
+plot(K~whiff,d,pch=19,col="#087F83",xlab="Whiff rate (%)",ylab="K%",main="Missed swings")
+abline(lm(K~whiff,d),col="#D59D42",lwd=2)
+```
+
+```{r correlation, fig.height=7, fig.width=8, fig.cap="Figure 3. Pearson correlations among all continuous study variables."}
+C <- cor(d[,names(d)!="hand"])
+n <- ncol(C)
+par(mar=c(8,8,2,1))
+image(seq_len(n),seq_len(n),C[,n:1],zlim=c(-1,1),col=colorRampPalette(c("#B65D42","white","#087F83"))(101),axes=FALSE,xlab="",ylab="")
+axis(1,seq_len(n),colnames(C),las=2,cex.axis=.8)
+axis(2,seq_len(n),rev(colnames(C)),las=2,cex.axis=.8)
+for(i in seq_len(n)) for(j in seq_len(n)) text(i,n+1-j,sprintf("%.2f",C[i,j]),cex=.75,col=if(abs(C[i,j])>.65) "white" else "black")
+```
+
+The correlation panel reveals that fastball vertical break and velocity share information, while whiff and chase also overlap with the strikeout process. The model separates conditional associations from these unadjusted relationships.
+
+### Regression and model comparison
+
+**Table 3. Nested model comparison (same 100 pitchers).**
+
+```{r}
+comparison <- data.frame(Model=c("Velocity only","Draft 2","Expanded characteristics","Expanded + swing outcomes"), round(metrics,3), `Added-block p`=ifelse(is.na(block_p),"—",format.pval(block_p,digits=3,eps=.001)), check.names=FALSE)
+knitr::kable(comparison, row.names=FALSE)
+```
+
+```{r comparison, fig.cap="Figure 4. Adjusted fit and cross-validated prediction error."}
+par(mfrow=c(1,2),mar=c(4,4,2,1))
+barplot(metrics[,"Adjusted"],names.arg=c("M1","M2","M3","M4"),col="#087F83",ylim=c(0,1),ylab="Adjusted R-squared")
+barplot(metrics[,"RMSE"],names.arg=c("M1","M2","M3","M4"),col="#35629A",ylim=c(0,5),ylab="LOOCV RMSE (pp)")
+```
+
+The original Draft II model explains 28.7% of K% variance. Adding the three characteristic variables gives 32.8% (partial F p = 0.141); adding the three swing-outcome variables gives 76.2% (p < 0.001). The final model's LOOCV RMSE is 2.41 percentage points versus 3.88 for velocity alone, a 37.9% decrease. This improvement is not merely an increase in training R². However, the validation still uses measurements from the same season as the response, so it cannot establish preseason forecasting performance.
+
+**Table 4. Full model coefficients (ordinary least squares, conventional 95% intervals).**
+
+```{r}
+ct <- summary(m4)$coefficients
+ci <- confint(m4)
+knitr::kable(data.frame(Term=rownames(ct), Estimate=round(ct[,1],3), `95% CI`=sprintf("%.3f to %.3f",ci[,1],ci[,2]), p=format.pval(ct[,4],digits=3,eps=.001),check.names=FALSE),row.names=FALSE)
+```
+
+```{r coefficients, fig.height=6, fig.cap="Figure 5. Adjusted coefficients and 95% intervals; units differ by term (Table 1)."}
+co <- coef(m4)[-1]; intervals <- confint(m4)[-1,]
+par(mar=c(4,7,2,1))
+plot(co,seq_along(co),xlim=range(intervals),yaxt="n",xlab="Coefficient (percentage points)",ylab="",pch=19,col="#087F83")
+axis(2,at=seq_along(co),labels=names(co),las=1)
+segments(intervals[,1],seq_along(co),intervals[,2],seq_along(co),col="#087F83",lwd=2)
+abline(v=0,lty=2)
+```
+
+In the characteristic model, velocity has a coefficient of 0.407 pp/mph (p = 0.092), versus 0.864 in the simple model. After swing outcomes enter, the velocity estimate is 0.101 (p = 0.496). The attenuation suggests that the metrics share explanatory information; it does not demonstrate mediation or that velocity is unimportant. A one-point higher whiff rate is associated with 0.814 points higher K%, holding the other variables fixed. A five-point difference corresponds to 4.07 points in fitted K%, within the observed range. Chase has an adjusted estimate of 0.220 (p = 0.076). First-pitch strike rate has an estimate of 0.072 (p = 0.365). Individual tests are exploratory and not adjusted for multiplicity. The intercept extrapolates to unrealistic zero predictor values and has no practical baseball interpretation.
+
+### Model diagnostics and sensitivity analysis
+
+```{r diagnostics, fig.cap="Figure 6. Full-model residuals versus fitted values and normal Q–Q plot."}
+par(mfrow=c(1,2),mar=c(4,4,2,1))
+plot(m4,which=1:2,pch=19,col="#35629A")
+```
+
+The diagnostic tests provide no significant evidence against two important assumptions of the multiple regression model. The Breusch–Pagan test resulted in a p-value of 0.625, indicating no significant evidence that the variance of the residuals depends on the predictors. The Shapiro–Wilk test produced a p-value of 0.392, suggesting that the residuals do not significantly depart from a normal distribution. Since both p-values are greater than 0.05, neither test provides evidence of a violation of its corresponding assumption.
+
+The maximum variance inflation factor (VIF) was 2.48, which is below the commonly used threshold of 5. This suggests that multicollinearity among the predictors is not a major concern. However, some limitations remain. Pitchers who share teams or face similar opponents may not be completely independent of one another. Additionally, pitchers with fewer plate appearances faced may have less reliable strikeout percentages than those who faced more batters. Overall, the diagnostic results support the use of multiple linear regression for this analysis, although these limitations should be considered when interpreting the results.
+
+```{r influence, fig.cap="Figure 7. Cook's distance; dashed line marks the 4/n screening threshold."}
+par(mar=c(4,4,2,1))
+plot(cooks.distance(m4),type="h",lwd=2,col="#087F83",xlab="Pitcher row",ylab="Cook's distance")
+abline(h=4/nrow(d),lty=2,col="#B65D42")
+```
+
+7 rows exceed 4/n: 3, 4, 13, 26, 54, 64, 67. Retaining all rows is the primary analysis. Omitting flagged rows together for sensitivity changes the whiff slope from 0.814 to 0.792 and velocity from 0.101 to 0.133. The weighted characteristic model (weights = plate appearances) yields velocity 0.416 versus 0.407 unweighted; it emphasizes higher-workload seasons and is not a replacement for the pitcher-level model. The exploratory velocity-by-hand interaction in the characteristic model has p = 0.347; the small left-handed group limits precision. These checks are supplementary and do not establish causal effects.
+
+**Table 5. Supplementary model checks.**
+
+```{r checks}
+checks <- data.frame(Check=c("Breusch–Pagan LM p","Shapiro–Wilk p","Maximum VIF","Flagged rows","Whiff slope without flags","Velocity slope without flags","Weighted M3 velocity slope","Velocity-by-hand interaction p"), Value=c(bp,normality$p.value,max(vif),length(flags),coef(sensitivity)["whiff"],coef(sensitivity)["velocity"],coef(weighted)["velocity"],summary(interaction)$coefficients["velocity:hand",4]))
+knitr::kable(checks,digits=3,row.names=FALSE)
+```
+
+## Conclusion and discussion
+
+The final study indicates that strikeout rates in this 2023 sample are better explained by a broader collection of pitching measurements than by velocity alone. Physical characteristics and age provide a more modest improvement; missed swings and other batter-response measures add much more information. The full model explains 76.2% of in-sample variability and has a leave-one-out error of 2.41 percentage points. Velocity's reduced adjusted estimate after swing outcomes enter highlights why a distinction between pitch traits and contemporaneous performance is important.
+
+For a coach or analyst, the findings motivate examining how pitch characteristics translate into missed swings, rather than focusing exclusively on radar-gun readings. They do not justify prescribing a particular change in velocity or chase rate. Whiffs are closely related to the strikeout process and are measured in the same season, which makes the full model useful descriptively but limits forecasting. The dataset includes only 100 pitchers from one year with unknown selection and does not control for batter quality, pitch sequencing, team, injuries or role in detail. A future project should use multiple seasons, document the inclusion rule, train on earlier seasons and test on a later year, and consider a count-based model for strikeouts out of plate appearances with allowance for overdispersion. The strongest lesson is that good explanatory fit and genuine out-of-time prediction are different goals.
+
+## References
+
+Mallari, M. (n.d.). *MLB Statcast Pitchers* [Data set, 2023 CSV]. Hugging Face. https://huggingface.co/datasets/michaelmallari/mlb-statcast-pitchers
+
+Major League Baseball. (n.d.). *Statcast glossary*. https://www.mlb.com/glossary/statcast
+
+Major League Baseball. (n.d.). *Strikeout rate*. https://www.mlb.com/glossary/advanced-stats/strikeout-rate
+
+## Appendix: Reproducible R code
+
+All data preparation, statistical models, tables, and figures are generated by the executable R code embedded in the accompanying `Final_Report.Rmd` file. The code is hidden in the rendered report to keep the presentation of results clear. The original 2023 MLB Statcast pitcher CSV is required to reproduce the analysis.
+
+**Published code:** [Insert public GitHub or RPubs URL here before submission.]
